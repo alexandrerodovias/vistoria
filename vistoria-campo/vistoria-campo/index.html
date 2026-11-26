@@ -115,6 +115,11 @@ th{font-size:12px;color:var(--mut);font-weight:700}
 .sw:last-child{border-bottom:0}
 .sw input{width:24px;height:24px}
 .hide{display:none!important}
+.sent{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#fff;border-radius:12px;padding:5px;margin-bottom:10px;box-shadow:inset 0 0 0 1.5px var(--line)}
+.sent button{min-height:46px;border-radius:9px;font-weight:700;font-size:16px;color:var(--mut)}
+.sent button.on{background:var(--asf);color:#fff}
+.sent button small{display:block;font-weight:500;font-size:12px;opacity:.85}
+.oth{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 3px 0 2px;vertical-align:0}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--mut);margin-top:4px}
 </style>
 </head>
@@ -182,6 +187,9 @@ const PATS=[
  {t:'st',v:2,re:W(['mais ou menos','meia boca','amarelo','amarela','atencao','regular','medio','media','razoavel','parcial','parcialmente','quase'])},
  {t:'st',v:3,re:W(['vermelho','vermelha','ruim','pessimo','pessima','critico','critica','sujo','suja','entupido','entupida','obstruido','obstruida','reprovado','alto','alta','grande'])},
  {t:'st',v:1,re:W(['verde','ok','okay','bom','boa','limpo','limpa','conforme','beleza','tranquilo','certo','certinho','otimo','otima','aprovado','feito','perfeito','normal','em dia'])},
+ {t:'dir',v:'M',re:W(['canteiro central','canteiros','canteiro'])},
+ {t:'dir',v:-1,re:W(['sentido decrescente','decrescente','descendo','km descendo'])},
+ {t:'dir',v:1,re:W(['sentido crescente','crescente','subindo','km subindo'])},
  {t:'all',re:W(['tudo','todos','todas','todo','geral'])},
  {t:'rest',re:W(['o resto','resto','restante','restantes','demais','os outros','outros'])},
  {t:'next',re:W(['proximo','proxima','avanca','avancar','seguinte','pula','pular'])},
@@ -210,7 +218,7 @@ const jn=a=>a.length<2?a.join(''):a.slice(0,-1).join(', ')+' e '+a[a.length-1];
 const num=s=>parseFloat(String(s).replace(',','.'));
 
 /* ================== ESTADO / BANCO LOCAL ================== */
-const S={tpl:null,road:0,idx:0,focus:null,marks:{},notes:{},photos:[],cfg:{sup:'',de:'',ate:'',tts:true,blank:'branco',dir:1,follow:false,auto:false},hist:[],view:'home',listening:false,hands:false,gps:null,anchor:null,ptFilter:0,resRoad:0};
+const S={tpl:null,road:0,idx:0,focus:null,marks:{},notes:{},photos:[],cfg:{sup:'',de:'',ate:'',tts:true,blank:'branco',dir:1,can:false,follow:false,auto:false},hist:[],view:'home',listening:false,hands:false,gps:null,anchor:null,ptFilter:0,resRoad:0};
 const DB={d:null,
  open(){return new Promise((ok,er)=>{const r=indexedDB.open('vistoria-campo',1);r.onupgradeneeded=()=>{const d=r.result;['kv','marks','notes','photos'].forEach(n=>d.objectStoreNames.contains(n)||d.createObjectStore(n))};r.onsuccess=()=>{this.d=r.result;ok()};r.onerror=()=>er(r.error)})},
  tx(st,mode,fn){return new Promise((ok,er)=>{const x=this.d.transaction(st,mode);const s=x.objectStore(st);const res=fn(s);x.oncomplete=()=>ok(res&&res.result);x.onerror=()=>er(x.error)})},
@@ -271,9 +279,17 @@ async function initTemplate(){
 /* ================== DADOS ================== */
 const R=()=>S.tpl.roads[S.road];
 const ST=()=>R().st[S.idx];
-const key=(road,km,i)=>road+'|'+km+'|'+i;
+const SD=()=>S.cfg.can?'M':(S.cfg.dir>0?'C':'D');
+const SDS={C:'Cresc.',D:'Decresc.',M:'Canteiro'};
+const SDN={C:'Crescente',D:'Decrescente',M:'Canteiro central'};const SDA={C:'↑',D:'↓',M:'▮'};
+const key=(road,km,i,d)=>road+'|'+km+'|'+i+'|'+(d||SD());
 const kmFmt=k=>Number.isInteger(k)?String(k):String(+k.toFixed(3)).replace('.',',');
-const getM=(road,km,i)=>S.marks[key(road,km,i)];
+const getM=(road,km,i,d)=>S.marks[key(road,km,i,d)];
+const getMC=(road,km,i,mode)=>{const ds=mode&&mode.endsWith('!')?[mode[0]]:mode==='C'?['C','M']:mode==='D'?['D','M']:['C','D','M'];let w=null;for(const d of ds){const m=getM(road,km,i,d);if(m&&(!w||m.s>w.s))w=m}return w};
+const splitK=k=>{const [road,km,i,d]=k.split('|');return {road,km:+km,i:i==='g'?null:+i,d:d||'C'}};
+function migrate(obj){const out={};for(const [k,v] of Object.entries(obj||{}))out[k.split('|').length===3?k+'|C':k]=v;return out}
+const nxt=()=>{const n=S.idx+S.cfg.dir;return n>=0&&n<R().st.length?n:null};
+const prv=()=>{const n=S.idx-S.cfg.dir;return n>=0&&n<R().st.length?n:null};
 function geo(){const g=S.gps;return g&&Date.now()-g.ts<120000?{lat:+g.lat.toFixed(6),lng:+g.lng.toFixed(6)}:{}}
 function setMark(road,km,i,s,hist){
  const k=key(road,km,i);const prev=S.marks[k]||null;
@@ -289,11 +305,11 @@ function addNote(road,km,i,text){
  text=text.trim();if(!text)return;const k=key(road,km,i==null?'g':i);
  const o=S.notes[k];const n={text:o?o.text+' | '+text:text,ts:Date.now(),sup:S.cfg.sup,...geo()};
  S.notes[k]=n;DB.put('notes',k,n)}
-function kmDone(road,km){let n=0;for(let i=0;i<6;i++)if(getM(road,km,i))n++;return n}
-function worst(road,km){let w=0;for(let i=0;i<6;i++){const m=getM(road,km,i);if(m&&m.s>w)w=m.s}return w}
-function roadStats(r){const c={1:0,2:0,3:0,km:0,kmDone:0,cells:r.st.length*6};
- for(const s of r.st){const d=kmDone(r.name,s.km);if(d)c.km++;if(d===6)c.kmDone++;for(let i=0;i<6;i++){const m=getM(r.name,s.km,i);if(m)c[m.s]++}}return c}
-function photosOf(road,km,i){return S.photos.filter(p=>p.road===road&&p.km===km&&(i===undefined||p.i===i))}
+function kmDone(road,km,d){let n=0;for(let i=0;i<6;i++)if(getM(road,km,i,d))n++;return n}
+function worst(road,km,mode){let w=0;for(let i=0;i<6;i++){const m=getMC(road,km,i,mode);if(m&&m.s>w)w=m.s}return w}
+function roadStats(r){const c={1:0,2:0,3:0,km:0,C:0,D:0,M:0,cells:r.st.length*6};
+ for(const s of r.st){let any=false;for(const d of ['C','D','M'])if(kmDone(r.name,s.km,d)){c[d]++;any=true}if(any)c.km++;for(let i=0;i<6;i++){const m=getMC(r.name,s.km,i);if(m)c[m.s]++}}return c}
+function photosOf(road,km,i,d){d=d||SD();return S.photos.filter(p=>p.road===road&&p.km===km&&(p.d||'C')===d&&(i===undefined||p.i===i))}
 
 /* ================== VOZ ================== */
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
@@ -329,8 +345,12 @@ function runCommand(text){
  const r=R();const hist=[];const out=[];let moved=false,ok=false,bad=false,obs=null,lastSv=null;
  const applied=new Map();let targets=null;let pend=[];let pstat=null;
  const tgt=()=>targets||[ST().km];
+ const hasMark=tokens.some(t=>['st','all','rest'].includes(t.t));let tempCan=null;
+ for(const tk of tokens.filter(t=>t.t==='dir')){if(tk.v==='M'){if(hasMark&&!S.cfg.can){tempCan=false}S.cfg.can=true}else{S.cfg.can=false;S.cfg.dir=tk.v;reanchor()}}
+ if(tokens.some(t=>t.t==='dir')){saveCfg();if(tempCan===null){ok=true;out.push(SD()==='M'?'canteiro central':'sentido '+SDN[SD()].toLowerCase())}}
  const apply=(svcs,s)=>{svcs=svcs.filter((x,j)=>svcs.indexOf(x)===j);const kms=tgt();
-  for(const km of kms)for(const i of svcs){if(applied.get(km+'|'+i)===s)continue;setMark(r.name,km,i,s,hist);applied.set(km+'|'+i,s)}
+  svcs=svcs.filter(i=>!kms.every(km=>applied.has(km+'|'+i)));if(!svcs.length)return;
+  for(const km of kms)for(const i of svcs){if(applied.has(km+'|'+i))continue;setMark(r.name,km,i,s,hist);applied.set(km+'|'+i,s)}
   ok=true;if(s>1)bad=true;lastSv=svcs[svcs.length-1];
   const txt=svcs.length===6?'tudo '+STN[s].toLowerCase():jn(svcs.map(i=>SV[i].n))+' '+STN[s].toLowerCase();if(!out.includes(txt))out.push(txt)};
  const moveTo=i=>{S.idx=i;targets=null;moved=true;ok=true;S.focus=null;reanchor()};
@@ -345,8 +365,9 @@ function runCommand(text){
   else if(tk.t==='rest'){pend=[0,1,2,3,4,5].filter(i=>tgt().some(km=>!getM(r.name,km,i)));if(!pend.length)pend=['none']}
   else if(tk.t==='st'){if(pend.length){const p=pend.filter(x=>x!=='none');if(p.length)apply(p,tk.v);else ok=true;pend=[];pstat=null}else{pstat=tk.v;
      if(S.focus!=null&&!tokens.some(x=>x.t==='sv'||x.t==='all'||x.t==='rest')){apply([S.focus],tk.v);pstat=null}}}
-  else if(tk.t==='next'){pend=[];if(S.idx<r.st.length-1)moveTo(S.idx+1)}
-  else if(tk.t==='prev'){pend=[];if(S.idx>0)moveTo(S.idx-1)}
+  else if(tk.t==='next'){pend=[];const n=nxt();if(n!=null)moveTo(n)}
+  else if(tk.t==='prev'){pend=[];const n=prv();if(n!=null)moveTo(n)}
+
   else if(tk.t==='undo'){if(undo()){ok=true;out.push('desfeito')}}
   else if(tk.t==='obs'){obs=tk.g[1]}
  }
@@ -356,13 +377,15 @@ function runCommand(text){
  if(lastSv!=null)S.focus=lastSv;
  pushHist(hist);
  let extra='';
+
  if(obs!=null){const m=String(text).match(/(?:observa[çc][ãa]o|anota[çc][ãa]o|anotar|anota|obs)\b[\s:,.-]*(.*)$/i);extra=(m?m[1]:obs).trim()}
  else if(bad&&left.replace(/\d+([.,]\d+)?/g,'').trim().length>3)extra=String(text).trim();
  if(extra){const tg=[...applied.entries()].filter(([,s])=>s>1).map(([k])=>k.split('|'));
   if(tg.length)tg.forEach(([km,i])=>addNote(r.name,+km,+i,extra));else addNote(r.name,ST().km,S.focus,extra);ok=true;out.push('anotado')}
  let rangeMsg=false;
- if(targets&&hist.length){rangeMsg=true;const lastKm=targets[targets.length-1];const li=r.st.findIndex(s=>s.km===lastKm);if(li>=0&&li<r.st.length-1){S.idx=li+1;S.focus=null;reanchor()}}
- if(!targets&&hist.length&&S.cfg.auto&&kmDone(r.name,ST().km)===6&&S.idx<r.st.length-1&&!moved){S.idx++;S.focus=null;moved=true;reanchor()}
+ if(targets&&hist.length){rangeMsg=true;const edgeKm=S.cfg.dir>0?targets[targets.length-1]:targets[0];const li=r.st.findIndex(s=>s.km===edgeKm)+S.cfg.dir;if(li>=0&&li<r.st.length){S.idx=li;S.focus=null;reanchor()}}
+ if(!targets&&hist.length&&S.cfg.auto&&kmDone(r.name,ST().km)===6&&nxt()!=null&&!moved){S.idx=nxt();S.focus=null;moved=true;reanchor()}
+ if(tempCan===false){S.cfg.can=false;saveCfg();if(hist.length)out.push('no canteiro central')}
  const where='Km '+kmFmt(ST().km);
  const body=out.join(', ');
  return {ok,bad,msg:rangeMsg?body+' • agora no km '+kmFmt(ST().km):where+(body?': '+body:''),speak:rangeMsg?body+'. Agora no km '+kmFmt(ST().km):(moved?where+'. ':'')+body};
@@ -373,11 +396,12 @@ function nearest(r,v,tol=1.5){let bi=-1,bd=1e9;r.st.forEach((s,i)=>{const d=Math
 let watchId=null;
 function startGps(){if(!navigator.geolocation||watchId!==null)return;
  watchId=navigator.geolocation.watchPosition(p=>{const g={lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy,ts:Date.now()};
-  const prev=S.gps;S.gps=g;
-  if(S.cfg.follow&&S.anchor&&g.acc<=30&&prev&&prev.acc<=30){const d=hav(prev,g);if(d>3&&d<500){S.anchor.dist+=d;followKm()}}
+  S.gps=g;
+  if(S.cfg.follow&&S.anchor&&g.acc<=30){if(!S.lastFix)S.lastFix=g;else{const d=hav(S.lastFix,g);if(d>=Math.max(10,g.acc)&&d<3000){S.anchor.dist+=d;S.lastFix=g;followKm()}}}
   if(!S.anchor)reanchor();paintGps()},()=>{S.gps=null;paintGps()},{enableHighAccuracy:true,maximumAge:3000,timeout:20000})}
 function hav(a,b){const R=6371000,t=x=>x*Math.PI/180;const dl=t(b.lat-a.lat),dn=t(b.lng-a.lng);const h=Math.sin(dl/2)**2+Math.cos(t(a.lat))*Math.cos(t(b.lat))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
-function reanchor(){if(S.tpl&&S.gps)S.anchor={km:ST().km,dist:0}}
+function reanchor(){if(S.tpl&&S.gps){S.anchor={km:ST().km,dist:0};S.lastFix=S.gps.acc<=30?S.gps:null}}
+function followTxt(){if(!S.cfg.follow)return 'Seguir GPS';if(!S.gps)return 'Seguir GPS: aguardando sinal';if(S.gps.acc>30)return 'Seguir GPS: sinal fraco (±'+Math.round(S.gps.acc)+' m)';const e=estKm();return 'Seguindo GPS • km '+(e==null?'—':e.toFixed(1).replace('.',','))}
 function estKm(){return S.anchor?S.anchor.km+S.cfg.dir*S.anchor.dist/1000:null}
 function followKm(){const e=estKm();if(e==null||S.view!=='vist')return;const r=R();
  let i=-1;r.st.forEach((s,k)=>{if(s.km<=e+1e-6)i=k});
@@ -389,9 +413,9 @@ async function shrink(file,max,q){
  const sc=Math.min(1,max/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*sc);c.height=Math.round(img.height*sc);
  c.getContext('2d').drawImage(img,0,0,c.width,c.height);return c.toDataURL('image/jpeg',q)}
 let photoCtx=null;
-async function onPhotos(files){if(!files||!files.length)return;const ctx=photoCtx||{road:R().name,km:ST().km,i:S.focus};
+async function onPhotos(files){if(!files||!files.length)return;const ctx=photoCtx||{road:R().name,km:ST().km,i:S.focus,d:SD()};
  for(const f of files){try{const full=await shrink(f,1280,.72);const th=await shrink(f,360,.7);
-  const p={id:Date.now()+'-'+Math.random().toString(36).slice(2,7),road:ctx.road,km:ctx.km,i:ctx.i==null?null:ctx.i,ts:Date.now(),sup:S.cfg.sup,...geo(),full,th};
+  const p={id:Date.now()+'-'+Math.random().toString(36).slice(2,7),road:ctx.road,km:ctx.km,i:ctx.i==null?null:ctx.i,d:ctx.d||SD(),ts:Date.now(),sup:S.cfg.sup,...geo(),full,th};
   S.photos.push(p);await DB.put('photos',p.id,p)}catch(e){toast('Não consegui ler a foto')}}
  toast(files.length>1?files.length+' fotos salvas':'Foto salva');photoCtx=null;render()}
 
@@ -400,9 +424,9 @@ async function buildXlsx(){
  const {buf}=await loadTemplateBuffer();
  const wb=new ExcelJS.Workbook();await wb.xlsx.load(buf);
  const tpl=parseTemplate(wb);const ws=wb.getWorksheet(tpl.sheet);
- const blankAs=S.cfg.blank==='verde'?1:null;
+ const blankAs=S.cfg.blank==='verde'?1:null;const comb=S.cfg.comb||'pior';
  for(const b of tpl.blocks){
-  b.kms.forEach((km,ki)=>{const col=b.cols[ki];b.rows.forEach((row,i)=>{if(row==null)return;const m=getM(b.road,km,i);ws.getCell(row,col).value=m?m.s:blankAs})});
+  b.kms.forEach((km,ki)=>{const col=b.cols[ki];b.rows.forEach((row,i)=>{if(row==null)return;const m=getMC(b.road,km,i,comb);ws.getCell(row,col).value=m?m.s:blankAs})});
   const rs=b.rows.filter(x=>x!=null);if(!rs.length)continue;
   const ref=colL(b.cols[0])+Math.min(...rs)+':'+colL(b.cols[b.cols.length-1])+Math.max(...rs);
   try{ws.addConditionalFormatting({ref,rules:[{type:'cellIs',operator:'equal',formulae:[2],priority:1,style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFFFE699'}},font:{color:{argb:'FF7A5C00'}}}}]})}catch(e){}
@@ -410,37 +434,37 @@ async function buildXlsx(){
  for(const n of ['RESUMO CAMPO','OCORRENCIAS CAMPO']){const o=wb.getWorksheet(n);if(o)wb.removeWorksheet(o.id)}
  // Resumo
  const rz=wb.addWorksheet('RESUMO CAMPO',{views:[{state:'frozen',ySplit:4}]});
- rz.columns=[{width:16},{width:30},{width:10},{width:10},{width:11},{width:11},{width:15},{width:13}];
+ rz.columns=[{width:16},{width:24},{width:14},{width:10},{width:10},{width:11},{width:11},{width:15},{width:13}];
  rz.getCell('A1').value='RESUMO DA VISTORIA DE CAMPO';rz.getCell('A1').font={bold:true,size:14};
- rz.getCell('A2').value='Período: '+fmtD(S.cfg.de)+' a '+fmtD(S.cfg.ate)+'   •   Gerado em '+new Date().toLocaleString('pt-BR')+'   •   Km não vistoriados: '+(blankAs?'considerados verdes':'em branco');
- const hd=['Rodovia','Serviço','Km total','Verde','Amarelo','Vermelho','Não vistoriado','% Atendido'];
+ rz.getCell('A2').value='Período: '+fmtD(S.cfg.de)+' a '+fmtD(S.cfg.ate)+'   •   Gerado em '+new Date().toLocaleString('pt-BR')+'   •   Km não vistoriados: '+(blankAs?'considerados verdes':'em branco')+'   •   Medição usa: '+(comb==='pior'?'pior situação entre os sentidos e o canteiro central':'sentido '+SDN[comb].toLowerCase()+' + canteiro central');
+ const hd=['Rodovia','Sentido','Serviço','Km total','Verde','Amarelo','Vermelho','Não vistoriado','% Atendido'];
  rz.getRow(4).values=hd;styleHead(rz.getRow(4),hd.length);
  let rr=5;
- for(const r of tpl.roads){for(let i=0;i<6;i++){const c={1:0,2:0,3:0};for(const s of r.st){const m=getM(r.name,s.km,i);if(m)c[m.s]++}
+ for(const r of tpl.roads){for(const md of ['C!','D!','M!','pior']){for(let i=0;i<6;i++){const c={1:0,2:0,3:0};for(const s of r.st){const m=getMC(r.name,s.km,i,md);if(m)c[m.s]++}
   const tot=r.st.length,nv=tot-c[1]-c[2]-c[3];
-  rz.getRow(rr).values=[r.name,SV[i].n,tot,c[1],c[2],c[3],nv,{formula:'IFERROR((D'+rr+'+E'+rr+')/C'+rr+',0)'}];rz.getCell('H'+rr).numFmt='0.0%';rr++}}
+  rz.getRow(rr).values=[r.name,md==='pior'?'Pior de todos':SDA[md[0]]+' '+SDN[md[0]],SV[i].n,tot,c[1],c[2],c[3],nv,{formula:'IFERROR((E'+rr+'+F'+rr+')/D'+rr+',0)'}];rz.getCell('I'+rr).numFmt='0.0%';if(md==='pior')rz.getRow(rr).font={bold:true};rr++}}rr++}
  // Ocorrências
  const oc=wb.addWorksheet('OCORRENCIAS CAMPO',{views:[{state:'frozen',ySplit:3}]});
- oc.columns=[{width:17},{width:16},{width:12},{width:6},{width:9},{width:9},{width:12},{width:11},{width:46},{width:7},{width:14},{width:19},{width:19},{width:19}];
+ oc.columns=[{width:17},{width:16},{width:12},{width:6},{width:9},{width:14},{width:9},{width:12},{width:11},{width:46},{width:7},{width:14},{width:19},{width:19},{width:19}];
  oc.getCell('A1').value='OCORRÊNCIAS DA VISTORIA (amarelo, vermelho, anotações e fotos)';oc.getCell('A1').font={bold:true,size:14};
- const h2=['Data/hora','Supervisor','Rodovia','Seg.','Pista','Km','Serviço','Situação','Observação','Fotos','Localização','Foto 1','Foto 2','Foto 3'];
+ const h2=['Data/hora','Supervisor','Rodovia','Seg.','Pista','Sentido','Km','Serviço','Situação','Observação','Fotos','Localização','Foto 1','Foto 2','Foto 3'];
  oc.getRow(3).values=h2;styleHead(oc.getRow(3),h2.length);
- const items={};const add=(road,km,i)=>{const k=road+'|'+km+'|'+(i==null?'g':i);return items[k]||(items[k]={road,km,i,ts:0})};
- for(const [k,m] of Object.entries(S.marks)){if(m.s<2)continue;const [road,km,i]=k.split('|');const it=add(road,+km,+i);it.m=m;it.ts=Math.max(it.ts,m.ts)}
- for(const [k,n] of Object.entries(S.notes)){const [road,km,i]=k.split('|');const it=add(road,+km,i==='g'?null:+i);it.n=n;it.ts=Math.max(it.ts,n.ts)}
- for(const p of S.photos){const it=add(p.road,p.km,p.i);(it.p||(it.p=[])).push(p);it.ts=Math.max(it.ts,p.ts)}
- const list=Object.values(items).sort((a,b)=>a.road.localeCompare(b.road)||a.km-b.km||((a.i??9)-(b.i??9)));
+ const items={};const add=(road,km,i,d)=>{const k=road+'|'+km+'|'+(i==null?'g':i)+'|'+d;return items[k]||(items[k]={road,km,i,d,ts:0})};
+ for(const [k,m] of Object.entries(S.marks)){if(m.s<2)continue;const x=splitK(k);const it=add(x.road,x.km,x.i,x.d);it.m=m;it.ts=Math.max(it.ts,m.ts)}
+ for(const [k,n] of Object.entries(S.notes)){const x=splitK(k);const it=add(x.road,x.km,x.i,x.d);it.n=n;it.ts=Math.max(it.ts,n.ts)}
+ for(const p of S.photos){const it=add(p.road,p.km,p.i,p.d||'C');(it.p||(it.p=[])).push(p);it.ts=Math.max(it.ts,p.ts)}
+ const list=Object.values(items).sort((a,b)=>a.road.localeCompare(b.road)||a.km-b.km||a.d.localeCompare(b.d)||((a.i??9)-(b.i??9)));
  let orow=4;
  for(const it of list){
-  const b=findBlock(tpl,it.road,it.km);const m=it.m||(it.i!=null?getM(it.road,it.km,it.i):null);
+  const b=findBlock(tpl,it.road,it.km);const m=it.m||(it.i!=null?getM(it.road,it.km,it.i,it.d):null);
   const src=[it.m,it.n,...(it.p||[])].filter(Boolean).find(x=>x.lat);
   const row=oc.getRow(orow);
-  row.values=[new Date(it.ts).toLocaleString('pt-BR'),(it.m||it.n||(it.p||[])[0]||{}).sup||'',it.road,b?b.seg:'',b?b.pista:'',it.km,it.i==null?'Geral':SV[it.i].n,m?STN[m.s]:'',it.n?it.n.text:'',(it.p||[]).length||'',src?{text:'Abrir no mapa',hyperlink:'https://www.google.com/maps?q='+src.lat+','+src.lng}:''];
-  if(m){const c=row.getCell(8);c.fill={type:'pattern',pattern:'solid',fgColor:{argb:STF[m.s]}};c.font={bold:true,color:{argb:m.s===2?'FF1B1500':'FFFFFFFF'}}}
-  if(src)row.getCell(11).font={color:{argb:'FF0563C1'},underline:true};
-  row.getCell(9).alignment={wrapText:true,vertical:'top'};row.alignment={vertical:'top'};
+  row.values=[new Date(it.ts).toLocaleString('pt-BR'),(it.m||it.n||(it.p||[])[0]||{}).sup||'',it.road,b?b.seg:'',b?b.pista:'',SDA[it.d]+' '+SDN[it.d],it.km,it.i==null?'Geral':SV[it.i].n,m?STN[m.s]:'',it.n?it.n.text:'',(it.p||[]).length||'',src?{text:'Abrir no mapa',hyperlink:'https://www.google.com/maps?q='+src.lat+','+src.lng}:''];
+  if(m){const c=row.getCell(9);c.fill={type:'pattern',pattern:'solid',fgColor:{argb:STF[m.s]}};c.font={bold:true,color:{argb:m.s===2?'FF1B1500':'FFFFFFFF'}}}
+  if(src)row.getCell(12).font={color:{argb:'FF0563C1'},underline:true};
+  row.getCell(10).alignment={wrapText:true,vertical:'top'};row.alignment={vertical:'top'};
   const ph=(it.p||[]).slice(0,3);
-  if(ph.length){row.height=92;ph.forEach((p,j)=>{const id=wb.addImage({base64:p.th,extension:'jpeg'});oc.addImage(id,{tl:{col:11+j+0.05,row:orow-1+0.05},ext:{width:128,height:96}})})}
+  if(ph.length){row.height=92;ph.forEach((p,j)=>{const id=wb.addImage({base64:p.th,extension:'jpeg'});oc.addImage(id,{tl:{col:12+j+0.05,row:orow-1+0.05},ext:{width:128,height:96}})})}
   orow++;
  }
  if(orow===4)oc.getCell('A4').value='Nenhuma ocorrência registrada.';
@@ -464,9 +488,10 @@ function exportJson(){return new Blob([JSON.stringify({app:'vistoria-campo',v:1,
 async function importJson(files){let nm=0,nn=0,np=0;
  for(const f of files){let d;try{d=JSON.parse(await f.text())}catch(e){toast('Arquivo inválido: '+f.name);continue}
   if(d.app!=='vistoria-campo'){toast('Arquivo não é deste app: '+f.name);continue}
+  d.marks=migrate(d.marks);d.notes=migrate(d.notes);
   for(const [k,m] of Object.entries(d.marks||{})){const o=S.marks[k];if(!o||m.ts>o.ts){S.marks[k]=m;await DB.put('marks',k,m);nm++}}
   for(const [k,n] of Object.entries(d.notes||{})){const o=S.notes[k];if(!o||n.ts>o.ts){S.notes[k]=n;await DB.put('notes',k,n);nn++}}
-  for(const p of d.photos||[]){if(!S.photos.some(x=>x.id===p.id)){p.full=p.full||p.th;S.photos.push(p);await DB.put('photos',p.id,p);np++}}}
+  for(const p of d.photos||[]){if(!S.photos.some(x=>x.id===p.id)){p.full=p.full||p.th;p.d=p.d||'C';S.photos.push(p);await DB.put('photos',p.id,p);np++}}}
  toast('Juntado: '+nm+' classificações, '+nn+' anotações, '+np+' fotos');render()}
 
 /* ================== INTERFACE ================== */
@@ -483,7 +508,7 @@ function barH(c,tot){const p=x=>(100*x/tot).toFixed(2)+'%';return '<div class="b
 function vHome(){
  const roads=S.tpl.roads.map((r,ri)=>{const c=roadStats(r);const segs=S.tpl.blocks.filter(b=>b.road===r.name).length;
   return '<button class="road" data-a="openRoad" data-r="'+ri+'"><div class="nm"><span class="shield">'+esc(r.name.split('/')[0])+'</span>'+esc(r.name.split('/')[1]||'')+'<span style="margin-left:auto;font-size:15px;color:var(--mut)">'+c.km+' de '+r.st.length+' km</span></div>'+
-  '<div class="meta">km '+kmFmt(r.st[0].km)+' ao '+kmFmt(r.st[r.st.length-1].km)+' • '+segs+' segmentos</div>'+barH(c,c.cells)+
+  '<div class="meta">km '+kmFmt(r.st[0].km)+' ao '+kmFmt(r.st[r.st.length-1].km)+' • '+segs+' segmentos<br>↑ Crescente: '+c.C+' km • ↓ Decrescente: '+c.D+' km'+(c.M?' • ▮ Canteiro: '+c.M+' km':'')+'</div>'+barH(c,c.cells)+
   '<div class="cnt"><span><i class="dot" style="background:var(--v)"></i>'+c[1]+'</span><span><i class="dot" style="background:var(--a)"></i>'+c[2]+'</span><span><i class="dot" style="background:var(--r)"></i>'+c[3]+'</span><span style="color:var(--mut)">'+(c.cells-c[1]-c[2]-c[3])+' pendentes</span></div></button>'}).join('');
  const np=Object.values(S.marks).filter(m=>m.s>1).length;
  return top('Vistoria de Performance','Classifique o trecho por toque ou voz',false,'<button class="ib" data-a="help" aria-label="Ajuda">'+I.help+'</button><button class="ib" data-a="cfg" aria-label="Opções">'+I.gear+'</button>')+
@@ -499,7 +524,8 @@ function vVist(){
  const segSt=r.st.filter(x=>x.b===s.b);const segDone=segSt.filter(x=>kmDone(r.name,x.km)===6).length;
  const rows=SV.map((sv,i)=>{const m=getM(r.name,s.km,i);const sel=v=>m&&m.s===v?' sel':'';
   const nN=(S.notes[key(r.name,s.km,i)]?1:0)+photosOf(r.name,s.km,i).length;
-  return '<div class="svc" style="'+(S.focus===i?'box-shadow:inset 0 0 0 2.5px #2b7fff':'')+'"><div class="n">'+sv.n+'<small>'+sv.d+'</small></div>'+
+  const ocol={1:'var(--v)',2:'var(--a)',3:'var(--r)'};const oth=['C','D','M'].filter(d=>d!==SD()).map(d=>[d,getM(r.name,s.km,i,d)]).filter(x=>x[1]);
+  return '<div class="svc" style="'+(S.focus===i?'box-shadow:inset 0 0 0 2.5px #2b7fff':'')+'"><div class="n">'+sv.n+'<small>'+(oth.length?'outros: '+oth.map(([d,m])=>SDA[d]+'<i class="oth" style="background:'+ocol[m.s]+'"></i>').join(' '):sv.d)+'</small></div>'+
   '<button class="st v'+sel(1)+'" data-a="mk" data-i="'+i+'" data-s="1" aria-label="'+sv.n+' verde">'+I.check+'</button>'+
   '<button class="st a'+sel(2)+'" data-a="mk" data-i="'+i+'" data-s="2" aria-label="'+sv.n+' amarelo">'+I.warn+'</button>'+
   '<button class="st r'+sel(3)+'" data-a="mk" data-i="'+i+'" data-s="3" aria-label="'+sv.n+' vermelho">'+I.x+'</button>'+
@@ -507,9 +533,10 @@ function vVist(){
  const g=S.gps;const e=estKm();
  const gps=g?'GPS ±'+Math.round(g.acc)+' m':'Sem GPS';
  const gen=(S.notes[key(r.name,s.km,'g')]?1:0)+photosOf(r.name,s.km,null).length;
- return top(esc(r.name),'Seg. '+esc(b.seg)+' • '+esc(b.pista||'—')+' • '+segDone+'/'+segSt.length+' km ok',true,'<button class="ib" data-a="help" aria-label="Como falar">'+I.help+'</button>')+
- '<main><div class="plate"><button class="nav" data-a="prev" aria-label="Km anterior">'+I.back+'</button><button class="mid" data-a="kmPick"><div class="k1">KM</div><div class="k2">'+kmFmt(s.km)+'</div><div class="k3">'+(done===6?'completo':done+' de 6 serviços')+' • toque para mudar</div></button><button class="nav" data-a="next" aria-label="Próximo km">'+I.next+'</button></div>'+
- '<div class="chips"><span class="chip" id="gpsChip">'+gps+'</span><button class="chip'+(S.cfg.follow?' on':'')+'" data-a="follow">Seguir GPS'+(S.cfg.follow&&e!=null?' ('+e.toFixed(1).replace('.',',')+')':'')+'</button><button class="chip" data-a="dir">km '+(S.cfg.dir>0?'↑ crescente':'↓ decrescente')+'</button><button class="chip'+(S.hands?' on':'')+'" data-a="hands">Mãos livres</button></div>'+
+ return top(esc(r.name),'Seg. '+esc(b.seg)+' • '+esc(b.pista||'—')+' • '+SDA[SD()]+' '+SDS[SD()]+' • '+segDone+'/'+segSt.length+' ok',true,'<button class="ib" data-a="help" aria-label="Como falar">'+I.help+'</button>')+
+ '<main><div class="plate"><button class="nav" data-a="'+(S.cfg.dir>0?'prev':'next')+'" aria-label="Km menor">'+I.back+'</button><button class="mid" data-a="kmPick"><div class="k1">KM</div><div class="k2">'+kmFmt(s.km)+'</div><div class="k3">'+SDA[SD()]+' '+(SD()==='M'?'canteiro central (km '+(S.cfg.dir>0?'↑':'↓')+')':'sentido '+SDN[SD()].toLowerCase())+' • '+(done===6?'completo':done+' de 6')+'</div></button><button class="nav" data-a="'+(S.cfg.dir>0?'next':'prev')+'" aria-label="Km maior">'+I.next+'</button></div>'+
+ '<div class="sent" role="group" aria-label="Sentido"'+(b.pista==='Simples'&&!S.cfg.can?' style="grid-template-columns:1fr 1fr"':' style="grid-template-columns:1fr 1fr 1fr"')+'><button class="'+(!S.cfg.can&&S.cfg.dir>0?'on':'')+'" data-a="setdir" data-v="1">↑ Cresc.<small>km subindo</small></button>'+(b.pista==='Simples'&&!S.cfg.can?'':'<button class="'+(S.cfg.can?'on':'')+'" data-a="setdir" data-v="M">▮ Canteiro<small>central</small></button>')+'<button class="'+(!S.cfg.can&&S.cfg.dir<0?'on':'')+'" data-a="setdir" data-v="-1">↓ Decresc.<small>km descendo</small></button></div>'+
+ '<div class="chips"><span class="chip" id="gpsChip">'+gps+'</span><button class="chip'+(S.cfg.follow?' on':'')+'" data-a="follow" id="followChip">'+followTxt()+'</button><button class="chip'+(S.hands?' on':'')+'" data-a="hands">Mãos livres</button></div>'+
  '<div class="heard '+heard.cls+'" id="heard">'+heard.html+'</div>'+rows+
  '<div style="height:6px"></div><button class="btn ok" data-a="allok">'+I.check+(done?'Resto OK e avançar':'Tudo OK neste km e avançar')+'</button>'+
  '<div class="grid2"><button class="btn sec" data-a="restok">Resto OK</button><button class="btn sec" data-a="undo">Desfazer</button></div>'+
@@ -518,21 +545,22 @@ function vVist(){
 }
 function vPts(){
  const f=S.ptFilter;const arr=[];
- for(const [k,m] of Object.entries(S.marks)){if(m.s<2||(f&&m.s!==f))continue;const [road,km,i]=k.split('|');arr.push({road,km:+km,i:+i,m})}
- if(!f)for(const [k,n] of Object.entries(S.notes)){const [road,km,i]=k.split('|');if(i==='g'||!S.marks[k]||S.marks[k].s<2)arr.push({road,km:+km,i:i==='g'?null:+i,m:S.marks[k]||null})}
- arr.sort((a,b)=>a.road.localeCompare(b.road)||a.km-b.km);
- const html=arr.map(p=>{const n=S.notes[key(p.road,p.km,p.i==null?'g':p.i)];const ph=photosOf(p.road,p.km,p.i);
-  return '<button class="pt'+(p.m&&p.m.s===3?' r':'')+'" style="'+(p.m?'':'border-color:#2b7fff')+'" data-a="goPt" data-road="'+esc(p.road)+'" data-km="'+p.km+'"><div class="k">'+kmFmt(p.km)+'<small>'+esc(p.road)+'</small></div><div class="d"><b>'+(p.i==null?'Geral':SV[p.i].n)+(p.m?' — '+STN[p.m.s]:'')+'</b>'+(n?'<div>'+esc(n.text)+'</div>':'')+'<div class="hint">'+new Date((p.m||n).ts).toLocaleString('pt-BR')+(((p.m||n).sup)?' • '+esc((p.m||n).sup):'')+'</div>'+(ph.length?'<div class="thumbs">'+ph.slice(0,4).map(x=>'<img alt="" src="'+x.th+'">').join('')+'</div>':'')+'</div></button>'}).join('');
+ for(const [k,m] of Object.entries(S.marks)){if(m.s<2||(f&&m.s!==f))continue;arr.push({...splitK(k),m})}
+ if(!f)for(const [k,n] of Object.entries(S.notes)){const x=splitK(k);if(x.i==null||!S.marks[k]||S.marks[k].s<2)arr.push({...x,m:S.marks[k]||null})}
+ arr.sort((a,b)=>a.road.localeCompare(b.road)||a.km-b.km||a.d.localeCompare(b.d));
+ const html=arr.map(p=>{const n=S.notes[key(p.road,p.km,p.i==null?'g':p.i,p.d)];const ph=photosOf(p.road,p.km,p.i,p.d);
+  return '<button class="pt'+(p.m&&p.m.s===3?' r':'')+'" style="'+(p.m?'':'border-color:#2b7fff')+'" data-a="goPt" data-road="'+esc(p.road)+'" data-km="'+p.km+'" data-d="'+p.d+'"><div class="k">'+kmFmt(p.km)+'<small>'+esc(p.road)+'<br>'+SDA[p.d]+' '+SDN[p.d]+'</small></div><div class="d"><b>'+(p.i==null?'Geral':SV[p.i].n)+(p.m?' — '+STN[p.m.s]:'')+'</b>'+(n?'<div>'+esc(n.text)+'</div>':'')+'<div class="hint">'+new Date((p.m||n).ts).toLocaleString('pt-BR')+(((p.m||n).sup)?' • '+esc((p.m||n).sup):'')+'</div>'+(ph.length?'<div class="thumbs">'+ph.slice(0,4).map(x=>'<img alt="" src="'+x.th+'">').join('')+'</div>':'')+'</div></button>'}).join('');
  return top('Pontos de atenção',arr.length+' ponto(s)',true)+'<main><div class="chips">'+[[0,'Todos'],[3,'Vermelho'],[2,'Amarelo']].map(([v,t])=>'<button class="chip'+(f===v?' on':'')+'" data-a="ptf" data-v="'+v+'">'+t+'</button>').join('')+'</div>'+(html||'<div class="card">Nenhum ponto amarelo ou vermelho ainda.</div>')+'</main>';
 }
 function vRes(){
- const ri=S.resRoad,r=S.tpl.roads[ri];
+ const ri=S.resRoad,r=S.tpl.roads[ri];const md=S.resMode||'pior';
+ const mchips='<div class="chips">'+[['pior','Pior de todos'],['C!','↑ Cresc.'],['D!','↓ Decresc.'],['M!','▮ Canteiro']].map(([v,t])=>'<button class="chip'+(md===v?' on':'')+'" data-a="resM" data-v="'+v+'">'+t+'</button>').join('')+'</div>';
  const tabs='<div class="seg-tabs">'+S.tpl.roads.map((x,i)=>'<button class="chip'+(i===ri?' on':'')+'" data-a="resR" data-v="'+i+'">'+esc(x.name)+'</button>').join('')+'</div>';
  const col={0:'var(--nd)',1:'var(--v)',2:'var(--a)',3:'var(--r)'};
- const segs=S.tpl.blocks.map((b,bi)=>({b,bi})).filter(x=>x.b.road===r.name).map(({b,bi})=>'<div class="seg"><div class="h"><span>Seg. '+esc(b.seg)+' • Pista '+esc(b.pista||'—')+'</span><span>km '+kmFmt(b.kms[0])+'–'+kmFmt(b.kms[b.kms.length-1])+'</span></div><div class="strip">'+b.kms.map(km=>'<button title="km '+kmFmt(km)+'" aria-label="km '+kmFmt(km)+'" style="background:'+col[worst(r.name,km)]+'" data-a="goPt" data-road="'+esc(r.name)+'" data-km="'+km+'"></button>').join('')+'</div></div>').join('');
- const tb=SV.map((sv,i)=>{const c={1:0,2:0,3:0};r.st.forEach(s=>{const m=getM(r.name,s.km,i);if(m)c[m.s]++});const nv=r.st.length-c[1]-c[2]-c[3];
+ const segs=S.tpl.blocks.map((b,bi)=>({b,bi})).filter(x=>x.b.road===r.name).map(({b,bi})=>'<div class="seg"><div class="h"><span>Seg. '+esc(b.seg)+' • Pista '+esc(b.pista||'—')+'</span><span>km '+kmFmt(b.kms[0])+'–'+kmFmt(b.kms[b.kms.length-1])+'</span></div><div class="strip">'+b.kms.map(km=>'<button title="km '+kmFmt(km)+'" aria-label="km '+kmFmt(km)+'" style="background:'+col[worst(r.name,km,md)]+'" data-a="goPt" data-road="'+esc(r.name)+'" data-km="'+km+'"'+(md!=='pior'?' data-d="'+md[0]+'"':'')+'></button>').join('')+'</div></div>').join('');
+ const tb=SV.map((sv,i)=>{const c={1:0,2:0,3:0};r.st.forEach(s=>{const m=getMC(r.name,s.km,i,md);if(m)c[m.s]++});const nv=r.st.length-c[1]-c[2]-c[3];
   return '<tr><td>'+sv.n+'</td><td>'+c[1]+'</td><td>'+c[2]+'</td><td>'+c[3]+'</td><td>'+nv+'</td><td><b>'+(100*(c[1]+c[2])/r.st.length).toFixed(0)+'%</b></td></tr>'}).join('');
- return top('Resumo do trecho','Pior situação de cada km',true)+'<main>'+tabs+'<div class="card"><table><thead><tr><th>Serviço</th><th>Verde</th><th>Amar.</th><th>Verm.</th><th>Pend.</th><th>Atendido</th></tr></thead><tbody>'+tb+'</tbody></table><p class="hint">Atendido = (verde + amarelo) ÷ km do trecho, como na planilha de medição.</p></div><div class="card">'+segs+'<div class="legend"><span><i class="dot" style="background:var(--v)"></i>OK</span><span><i class="dot" style="background:var(--a)"></i>Atenção</span><span><i class="dot" style="background:var(--r)"></i>Ruim</span><span><i class="dot" style="background:var(--nd)"></i>Não vistoriado</span></div></div></main>';
+ return top('Resumo do trecho',md==='pior'?'Pior situação entre sentidos e canteiro':SDN[md[0]],true)+'<main>'+tabs+mchips+'<div class="card"><table><thead><tr><th>Serviço</th><th>Verde</th><th>Amar.</th><th>Verm.</th><th>Pend.</th><th>Atendido</th></tr></thead><tbody>'+tb+'</tbody></table><p class="hint">Atendido = (verde + amarelo) ÷ km do trecho, como na planilha de medição.</p></div><div class="card">'+segs+'<div class="legend"><span><i class="dot" style="background:var(--v)"></i>OK</span><span><i class="dot" style="background:var(--a)"></i>Atenção</span><span><i class="dot" style="background:var(--r)"></i>Ruim</span><span><i class="dot" style="background:var(--nd)"></i>Não vistoriado</span></div></div></main>';
 }
 function render(){
  if(!S.tpl)return;
@@ -541,13 +569,13 @@ function render(){
 }
 function paintHeard(){const h=$('#heard');if(h){h.className='heard '+heard.cls;h.innerHTML=heard.html}}
 function paintMic(){const m=$('#micBtn');if(m)m.classList.toggle('on',S.listening);const d=$('#dictBtn');if(d)d.classList.toggle('on',S.listening)}
-function paintGps(){const c=$('#gpsChip');if(c)c.textContent=S.gps?'GPS ±'+Math.round(S.gps.acc)+' m':'Sem GPS'}
+function paintGps(){const c=$('#gpsChip');if(c)c.textContent=S.gps?'GPS ±'+Math.round(S.gps.acc)+' m':'Sem GPS';const f=$('#followChip');if(f)f.textContent=followTxt()}
 
 function modal(html){closeModal();const m=document.createElement('div');m.className='modal';m.innerHTML='<div class="sheet">'+html+'</div>';m.onclick=e=>{if(e.target===m)closeModal()};document.body.appendChild(m);return m}
 function closeModal(){if(dictTarget){dictTarget=null;if(S.listening&&!S.hands)stopRec()}document.querySelectorAll('.modal').forEach(x=>x.remove())}
 function detModal(i){
  const r=R(),s=ST();const k=key(r.name,s.km,i==null?'g':i);const n=S.notes[k];const ph=photosOf(r.name,s.km,i==null?null:i);
- const m=modal('<h3>'+(i==null?'Km '+kmFmt(s.km)+' — geral':SV[i].n+' — km '+kmFmt(s.km))+'</h3><p class="lbl">Anotação (escreva ou dite)</p><textarea id="noteTa" placeholder="Ex.: mato alto junto à placa, bueiro entupido lado direito">'+esc(n?n.text:'')+'</textarea>'+
+ const m=modal('<h3>'+(i==null?'Km '+kmFmt(s.km)+' — geral':SV[i].n+' — km '+kmFmt(s.km))+' '+SDA[SD()]+'</h3><p class="lbl">Anotação (escreva ou dite)</p><textarea id="noteTa" placeholder="Ex.: mato alto junto à placa, bueiro entupido lado direito">'+esc(n?n.text:'')+'</textarea>'+
  '<div class="grid2" style="margin-top:10px"><button class="btn sec" id="dictBtn" data-m="dict">'+I.mic+'Ditar</button><button class="btn sec" data-m="cam">'+I.cam+'Foto</button></div>'+
  '<button class="btn sec" data-m="gal">Escolher da galeria</button>'+
  (ph.length?'<p class="lbl">Fotos ('+ph.length+')</p><div class="thumbs">'+ph.map(p=>'<img alt="" src="'+p.th+'" data-m="delph" data-id="'+p.id+'">').join('')+'</div><p class="hint">Toque numa foto para apagar.</p>':'')+
@@ -556,7 +584,7 @@ function detModal(i){
   if(a==='save'){const t=$('#noteTa').value.trim();if(t){const o={text:t,ts:Date.now(),sup:S.cfg.sup,...geo()};S.notes[k]=o;await DB.put('notes',k,o)}else{delete S.notes[k];await DB.del('notes',k)}closeModal();render();toast('Anotação salva')}
   else if(a==='close')closeModal();
   else if(a==='dict'){if(S.listening&&dictTarget){stopRec();dictTarget=null}else{dictTarget='noteTa';startRec()}}
-  else if(a==='cam'||a==='gal'){photoCtx={road:r.name,km:s.km,i:i==null?null:i};closeModal();$(a==='cam'?'#fileCam':'#fileImg').click()}
+  else if(a==='cam'||a==='gal'){photoCtx={road:r.name,km:s.km,i:i==null?null:i,d:SD()};closeModal();$(a==='cam'?'#fileCam':'#fileImg').click()}
   else if(a==='delph'){if(confirm('Apagar esta foto?')){S.photos=S.photos.filter(p=>p.id!==b.dataset.id);await DB.del('photos',b.dataset.id);detModal(i);render()}}};
 }
 function kmModal(){const r=R();
@@ -569,15 +597,16 @@ function kmModal(){const r=R();
  $('#kmIn').onkeydown=e=>{if(e.key==='Enter')goK(num(e.target.value))};
 }
 function helpModal(){modal('<h3>Como falar com o app</h3><p class="hint">Toque no microfone azul e fale normalmente. O app confirma em voz alta o que entendeu.</p>'+
- [['km 845','vai para o km 845'],['roçada ruim, lixo atenção, resto ok','vermelho na roçada, amarelo no lixo, verde nos outros'],['tudo ok','os 6 serviços verdes neste km'],['km 846 tudo ok','vai para o 846 e marca tudo verde'],['do 800 ao 810 tudo ok','marca vários km de uma vez'],['drenagem ruim bueiro entupido lado direito','vermelho + a frase vira anotação'],['observação placa caída no canteiro','anotação no serviço selecionado ou no km'],['próximo / voltar / desfazer','navega e corrige']].map(([a,b])=>'<div class="ex">“'+a+'”<span>'+b+'</span></div>').join('')+
+ [['km 845','vai para o km 845'],['roçada ruim, lixo atenção, resto ok','vermelho na roçada, amarelo no lixo, verde nos outros'],['tudo ok','os 6 serviços verdes neste km'],['km 846 tudo ok','vai para o 846 e marca tudo verde'],['do 800 ao 810 tudo ok','marca vários km de uma vez'],['drenagem ruim bueiro entupido lado direito','vermelho + a frase vira anotação'],['observação placa caída no canteiro','anotação no serviço selecionado ou no km'],['sentido decrescente','troca o sentido (as marcações valem para o sentido escolhido)'],['lixo ruim no canteiro','marca só no canteiro central e volta para o sentido em que estava'],['canteiro central','passa a marcar tudo no canteiro até dizer o sentido de novo'],['próximo / voltar / desfazer','navega no sentido escolhido e corrige']].map(([a,b])=>'<div class="ex">“'+a+'”<span>'+b+'</span></div>').join('')+
  '<p class="hint" style="margin-top:12px"><b>Verde:</b> ok, bom, limpo, conforme. <b>Amarelo:</b> atenção, regular, mais ou menos. <b>Vermelho:</b> ruim, sujo, entupido, mato alto, não conforme.</p><p class="hint"><b>Mãos livres:</b> o microfone fica ligado direto (bom com o carro andando). A voz precisa de sinal de internet; sem sinal, use os botões — tudo fica salvo no celular.</p><button class="btn" data-m="x">Entendi</button>').onclick=e=>{if(e.target.closest('[data-m]')||e.target.classList.contains('modal'))closeModal()}}
 async function xlsModal(){
  const m=modal('<h3>Gerar planilha de medição</h3><p class="hint">A planilha sai no mesmo formato do modelo: 1 = verde, 2 = amarelo, 3 = vermelho. Vêm juntas as abas RESUMO CAMPO e OCORRENCIAS CAMPO (com fotos).</p>'+
  '<div class="card"><p class="lbl">Km não vistoriados</p><label class="sw"><span>Deixar em branco (não conta como atendido)</span><input type="radio" name="bl" value="branco" '+(S.cfg.blank!=='verde'?'checked':'')+'></label><label class="sw"><span>Considerar verde (1)</span><input type="radio" name="bl" value="verde" '+(S.cfg.blank==='verde'?'checked':'')+'></label></div>'+
+ '<div class="card"><p class="lbl">Sentidos e canteiro → um valor por km na medição</p><label class="sw"><span>Pior situação entre crescente, decrescente e canteiro (recomendado)</span><input type="radio" name="cb" value="pior" '+((S.cfg.comb||'pior')==='pior'?'checked':'')+'></label><label class="sw"><span>Só crescente + canteiro</span><input type="radio" name="cb" value="C" '+(S.cfg.comb==='C'?'checked':'')+'></label><label class="sw"><span>Só decrescente + canteiro</span><input type="radio" name="cb" value="D" '+(S.cfg.comb==='D'?'checked':'')+'></label></div>'+
  '<button class="btn" data-m="dl">'+I.xls+'Baixar planilha</button><button class="btn sec" data-m="sh">'+I.share+'Enviar (WhatsApp, e-mail…)</button><button class="btn sec" data-m="x">Fechar</button>');
  m.onclick=async e=>{if(e.target===m)return closeModal();const b=e.target.closest('[data-m]');if(!b)return;
   if(b.dataset.m==='x')return closeModal();
-  S.cfg.blank=(m.querySelector('input[name=bl]:checked')||{}).value||'branco';saveCfg();
+  S.cfg.blank=(m.querySelector('input[name=bl]:checked')||{}).value||'branco';S.cfg.comb=(m.querySelector('input[name=cb]:checked')||{}).value||'pior';saveCfg();
   b.textContent='Gerando…';try{const buf=await buildXlsx();await deliver(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),fileName('xlsx'),b.dataset.m==='sh'?'share':'dl');closeModal()}catch(err){toast('Erro ao gerar: '+err.message);closeModal()}}}
 function cfgModal(){
  const m=modal('<h3>Opções e dados</h3>'+
@@ -601,30 +630,31 @@ function cfgModal(){
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-a]');if(!b||b.closest('.modal'))return;const a=b.dataset.a;const r=S.tpl&&R();
  if(a==='home')go('home');
- else if(a==='openRoad'){S.road=+b.dataset.r;const rr=R();let i=rr.st.findIndex(s=>kmDone(rr.name,s.km)<6);S.idx=i<0?0:i;S.focus=null;S.anchor=null;go('vist')}
+ else if(a==='openRoad'){S.road=+b.dataset.r;const rr=R();let i=S.cfg.dir>0?rr.st.findIndex(s=>kmDone(rr.name,s.km)<6):rr.st.findLastIndex(s=>kmDone(rr.name,s.km)<6);S.idx=i<0?(S.cfg.dir>0?0:rr.st.length-1):i;S.focus=null;S.anchor=null;go('vist')}
  else if(a==='mk'){const i=+b.dataset.i,s=+b.dataset.s;const cur=getM(r.name,ST().km,i);const h=[];setMark(r.name,ST().km,i,cur&&cur.s===s?0:s,h);pushHist(h);S.focus=i;vib(s>1?[50,30,50]:25);
-  if(S.cfg.auto&&kmDone(r.name,ST().km)===6&&S.idx<r.st.length-1){S.idx++;S.focus=null;reanchor()}render()}
+  if(S.cfg.auto&&kmDone(r.name,ST().km)===6&&nxt()!=null){S.idx=nxt();S.focus=null;reanchor()}render()}
  else if(a==='allok'){const h=[];for(let i=0;i<6;i++)if(!getM(r.name,ST().km,i))setMark(r.name,ST().km,i,1,h);pushHist(h);vib(30);
-  if(S.idx<r.st.length-1){S.idx++;reanchor()}S.focus=null;heard={cls:'ok',html:'<b>Km '+kmFmt(r.st[Math.max(0,S.idx-1)].km)+' fechado.</b> Agora no km '+kmFmt(ST().km)};render()}
+  const was=ST().km;const n=nxt();if(n!=null){S.idx=n;reanchor()}S.focus=null;heard={cls:'ok',html:'<b>Km '+kmFmt(was)+' fechado ('+SDN[SD()].toLowerCase()+').</b> '+(n!=null?'Agora no km '+kmFmt(ST().km):'Fim da rodovia neste sentido.')};render()}
  else if(a==='restok'){const h=[];for(let i=0;i<6;i++)if(!getM(r.name,ST().km,i))setMark(r.name,ST().km,i,1,h);pushHist(h);vib(30);render()}
  else if(a==='undo'){undo();render()}
- else if(a==='next'){if(S.idx<r.st.length-1){S.idx++;S.focus=null;reanchor();render()}}
- else if(a==='prev'){if(S.idx>0){S.idx--;S.focus=null;reanchor();render()}}
+ else if(a==='next'){const n=nxt();if(n!=null){S.idx=n;S.focus=null;reanchor();render()}}
+ else if(a==='prev'){const n=prv();if(n!=null){S.idx=n;S.focus=null;reanchor();render()}}
  else if(a==='kmPick')kmModal();
  else if(a==='det')detModal(+b.dataset.i);
  else if(a==='noteG')detModal(null);
- else if(a==='photo'){photoCtx={road:r.name,km:ST().km,i:S.focus};$('#fileCam').click()}
+ else if(a==='photo'){photoCtx={road:r.name,km:ST().km,i:S.focus,d:SD()};$('#fileCam').click()}
  else if(a==='mic'){if(S.listening){stopRec()}else{dictTarget=null;startRec()}}
  else if(a==='hands'){if(S.hands){stopRec()}else{S.hands=true;if(S.listening)try{rec.stop()}catch(x){}else startRec()}render()}
  else if(a==='follow'){S.cfg.follow=!S.cfg.follow;saveCfg();reanchor();if(S.cfg.follow&&!S.gps)toast('Aguardando sinal de GPS…');render()}
- else if(a==='dir'){S.cfg.dir=-S.cfg.dir;saveCfg();reanchor();render()}
+ else if(a==='setdir'){const v=b.dataset.v;const was=SD();if(v==='M'){S.cfg.can=true}else{S.cfg.can=false;if(+v!==S.cfg.dir){S.cfg.dir=+v;reanchor()}}if(SD()!==was){saveCfg();S.focus=null;const nm=SD()==='M'?'Canteiro central':'Sentido '+SDN[SD()].toLowerCase();heard={cls:'ok',html:'<b>'+nm+'.</b> As marcações agora valem '+(SD()==='M'?'para o canteiro central (o km continua andando '+(S.cfg.dir>0?'crescente':'decrescente')+').':'para este sentido.')};vib(30);say(nm);render()}}
+ else if(a==='resM'){S.resMode=b.dataset.v;render()}
  else if(a==='help')helpModal();
  else if(a==='cfg')cfgModal();
  else if(a==='pts')go('pts');
  else if(a==='res')go('res');
  else if(a==='ptf'){S.ptFilter=+b.dataset.v;render()}
  else if(a==='resR'){S.resRoad=+b.dataset.v;render()}
- else if(a==='goPt'){const ri=S.tpl.roads.findIndex(x=>x.name===b.dataset.road);S.road=ri;S.idx=R().st.findIndex(s=>s.km===+b.dataset.km);S.focus=null;S.anchor=null;go('vist')}
+ else if(a==='goPt'){if(b.dataset.d){if(b.dataset.d==='M')S.cfg.can=true;else{S.cfg.can=false;S.cfg.dir=b.dataset.d==='C'?1:-1}saveCfg()}const ri=S.tpl.roads.findIndex(x=>x.name===b.dataset.road);S.road=ri;S.idx=R().st.findIndex(s=>s.km===+b.dataset.km);S.focus=null;S.anchor=null;go('vist')}
  else if(a==='xls')xlsModal();
 });
 $('#fileCam').onchange=e=>{onPhotos([...e.target.files]);e.target.value=''};
@@ -639,6 +669,8 @@ $('#fileXlsx').onchange=async e=>{const f=e.target.files[0];e.target.value='';if
 (async()=>{
  try{await DB.open();const c=await DB.get('kv','cfg');if(c)Object.assign(S.cfg,c);
   S.marks=await DB.all('marks');S.notes=await DB.all('notes');S.photos=Object.values(await DB.all('photos')).sort((a,b)=>a.ts-b.ts);
+  for(const st of ['marks','notes']){const old=S[st];const mig=migrate(old);if(Object.keys(old).some(k=>k.split('|').length===3)){await DB.clear(st);for(const [k,v] of Object.entries(mig))await DB.put(st,k,v);S[st]=mig}}
+  S.photos.forEach(p=>{p.d=p.d||'C'});
   await initTemplate();render();
  }catch(err){$('#app').innerHTML='<main><div class="card"><b>Não consegui iniciar.</b><p>'+esc(err.message)+'</p><p class="hint">Abra o app pelo endereço do site (não como arquivo solto).</p></div></main>'}
  if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
